@@ -917,6 +917,46 @@
             }
         }
 
+        function updatePinDots() {
+            const dots = document.querySelectorAll('.pin-dot');
+            dots.forEach((dot, idx) => {
+                if (idx < pinBuffer.length) {
+                    dot.classList.add('bg-amber-400', 'border-amber-400', 'scale-110');
+                    dot.classList.remove('border-zinc-600');
+                } else {
+                    dot.classList.remove('bg-amber-400', 'border-amber-400', 'scale-110');
+                    dot.classList.add('border-zinc-600');
+                }
+            });
+        }
+
+        function pressPinDigit(digit) {
+            if (pinBuffer.length >= 4) return;
+            pinBuffer += String(digit);
+            updatePinDots();
+            document.getElementById('pinErrorMsg').textContent = '';
+
+            if (pinBuffer.length === 4) {
+                setTimeout(() => {
+                    if (pinBuffer === getSavedPin()) {
+                        isLocked = false;
+                        localStorage.setItem(LOCK_KEY, 'false');
+                        updateLockUI();
+                        closePinModal();
+                        showToast('Portal berjaya dibuka!');
+                    } else {
+                        document.getElementById('pinErrorMsg').textContent = 'PIN tidak tepat. Sila cuba lagi.';
+                        const card = document.getElementById('pinModalCard');
+                        card.classList.remove('animate-shake');
+                        void card.offsetWidth;
+                        card.classList.add('animate-shake');
+                        pinBuffer = '';
+                        setTimeout(updatePinDots, 150);
+                    }
+                }, 120);
+            }
+        }
+
         function backspacePin() {
             pinBuffer = pinBuffer.slice(0, -1);
             updatePinDots();
