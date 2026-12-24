@@ -10,6 +10,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Firebase Compat SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-database-compat.js"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -72,6 +75,13 @@
 
             <!-- Header Controls -->
             <div class="flex items-center gap-2 shrink-0">
+                <!-- Firebase Connection Status Badge -->
+                <div id="syncStatusBadge" title="Status sambungan Firebase"
+                    class="h-10 px-2.5 sm:px-3 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] font-semibold flex items-center gap-1.5 text-zinc-400">
+                    <span id="syncStatusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                    <span id="syncStatusText" class="hidden sm:inline">Menyambung...</span>
+                </div>
+
                 <!-- Lock / Unlock Toggle -->
                 <button id="btnLockToggle" onclick="handleLockToggle()" title="Kunci / Buka Kunci Portal"
                     class="h-10 px-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs font-semibold flex items-center gap-2 transition active:scale-95">
@@ -530,6 +540,24 @@
 
     <script>
         // =========================
+        // FIREBASE CONFIGURATION
+        // =========================
+        const firebaseConfig = {
+            apiKey: "AIzaSyAgNH7fQD7Bj-zE6f7AKDdrTbJmg7uAHow",
+            authDomain: "data-bil.firebaseapp.com",
+            databaseURL: "https://data-bil-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "data-bil",
+            storageBucket: "data-bil.firebasestorage.app",
+            messagingSenderId: "418693354975",
+            appId: "1:418693354975:web:3c652e0ce03b132c66a06a",
+            measurementId: "G-07DQ4B0249"
+        };
+
+        let db = null;
+        let billsRef = null;
+        let firebaseConnected = false;
+
+        // =========================
         // CONSTANTS & STATE
         // =========================
         const STORAGE_KEY = 'portal_bil_peribadi_v2';
@@ -620,28 +648,103 @@
         // =========================
         // INIT & STORAGE
         // =========================
+        function updateSyncStatusUI(status) {
+            const dot = document.getElementById('syncStatusDot');
+            const text = document.getElementById('syncStatusText');
+            const badge = document.getElementById('syncStatusBadge');
+            if (!dot || !text || !badge) return;
+
+            if (status === 'live') {
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]';
+                text.textContent = 'Live';
+                text.className = 'hidden sm:inline text-emerald-400';
+                badge.className = 'h-10 px-2.5 sm:px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-semibold flex items-center gap-1.5';
+            } else {
+                dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+                text.textContent = 'Offline';
+                text.className = 'hidden sm:inline text-amber-400';
+                badge.className = 'h-10 px-2.5 sm:px-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-semibold flex items-center gap-1.5';
+            }
+        }
+
+        function initFirebase() {
+            try {
+                if (typeof firebase === 'undefined') {
+                    updateSyncStatusUI('offline');
+                    return;
+                }
+                if (!firebase.apps.length) {
+                    firebase.initializeApp(firebaseConfig);
+                }
+                db = firebase.database();
+                billsRef = db.ref('/portalBil/bills');
+
+                // Monitor connection state
+                db.ref('.info/connected').on('value', (snap) => {
+                    firebaseConnected = snap.val() === true;
+                    updateSyncStatusUI(firebaseConnected ? 'live' : 'offline');
+                });
+
+                // Real-time listener for bills
+                billsRef.on('value', (snapshot) => {
+                    const val = snapshot.val();
+                    if (val === null) {
+                        // First time empty DB: push current local bills if any
+                        if (bills.length > 0) {
+                            billsRef.set(bills).catch(() => {});
+                        }
+                        return;
+                    }
+                    const nextBills = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
+                    bills = nextBills;
+                    try {
+                        localStorage.setItem(STORAGE_KEY, JSON.stringify(bills));
+                    } catch {
+                        // Ignore localStorage quota overflow if Firebase holds large data
+                    }
+                    updateStorageUI();
+                    renderAll();
+                }, () => {
+                    updateSyncStatusUI('offline');
+                });
+            } catch {
+                updateSyncStatusUI('offline');
+            }
+        }
+
         function initApp() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
                 bills = raw ? JSON.parse(raw) : getSampleBills();
-                if (!raw) saveToStorage();
+                if (!raw) saveToStorage(false);
             } catch {
                 bills = getSampleBills();
             }
             isLocked = localStorage.getItem(LOCK_KEY) === 'true';
             updateLockUI();
             renderAll();
+            initFirebase();
         }
 
-        function saveToStorage() {
+        function saveToStorage(syncRemote = true) {
+            let localOk = true;
             try {
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(bills));
                 updateStorageUI();
-                return true;
             } catch {
-                showToast('Storan penuh! Padam resit lama atau eksport JSON.', 'error');
-                return false;
+                localOk = false;
+                if (!billsRef) {
+                    showToast('Storan penuh! Padam resit lama atau eksport JSON.', 'error');
+                    return false;
+                }
             }
+
+            if (syncRemote && billsRef) {
+                billsRef.set(bills).catch(() => {
+                    showToast('Gagal sync ke Firebase (mod offline).', 'warning');
+                });
+            }
+            return localOk || Boolean(billsRef);
         }
 
         function updateStorageUI() {
